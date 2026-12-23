@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Visita virtual - Apartamento (planta oficial)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe3e6; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  canvas#c { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+  #hud { position: fixed; top: 12px; left: 12px; width: 270px; background: rgba(255,255,255,.94); color: #222; padding: 12px 14px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); font-size: 13px; line-height: 1.45; }
+  #hud h1 { font-size: 15px; margin: 0 0 6px; }
+  #hud p { margin: 4px 0; color: #444; }
+  #hud .go { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  button { font: inherit; border: 1px solid #cfcfcf; background: #fff; color: #222; border-radius: 8px; padding: 6px 9px; cursor: pointer; }
+  button:hover { background: #f4f4f4; }
+  #pad { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: grid; grid-template-columns: repeat(3, 52px); gap: 6px; user-select: none; }
+  #pad button { height: 52px; font-size: 18px; background: rgba(255,255,255,.9); }
+  #mini { position: fixed; right: 12px; bottom: 12px; width: 200px; height: 140px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.2); background: #fafaf7; }
+  @media (max-width: 700px) { #mini { width: 140px; height: 98px; } #hud { width: 210px; font-size: 12px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <h1>Visita virtual · apartamento</h1>
+  <p>Andar: <b>W A S D</b> ou setas · girar: <b>Q / E</b> · olhar: arraste a tela.</p>
+  <p>Medidas da planta (m): sala 2,28 × 3,60 · quarto 2,34 × 3,60 · quarto 2 2,35 × 2,61 · cozinha 1,48 × 2,81 · varanda 2,25 × 0,70 · banheiros 1,87 × 1,64 e 1,93 × 1,64 · sala de jantar 1,88 × 1,79.</p>
+  <div class="go">
+    <button data-go="entrada">Entrada</button>
+    <button data-go="sala">Sala + ilha</button>
+    <button data-go="cozinha">Cozinha</button>
+    <button data-go="quarto">Quarto</button>
+    <button data-go="varanda">Varanda</button>
+    <button data-go="banheiro">Banheiro</button>
+  </div>
+</div>
+
+<div id="pad">
+  <button data-k="q">⟲</button><button data-k="w">▲</button><button data-k="e">⟳</button>
+  <button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button>
+</div>
+
+<canvas id="mini" width="200" height="140"></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ================= renderer / cena ================= */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdfe3e6);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 60);
+camera.rotation.order = 'YXZ';
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ================= materiais ================= */
+const mk = (color, o = {}) => new THREE.MeshStandardMaterial({
+  color, roughness: o.r ?? 0.7, metalness: o.m ?? 0,
+  transparent: !!o.t, opacity: o.o ?? 1, side: THREE.DoubleSide
+});
+const M = {
+  wall:   mk(0xf1efea, { r: 0.9 }),
+  dark:   mk(0x3b4744, { r: 0.8 }),          // parede de destaque em cor escura
+  white:  mk(0xf6f4ef, { r: 0.4 }),
+  offw:   mk(0xe9e3d6, { r: 0.5 }),
+  lw:     mk(0xd6b08a, { r: 0.5 }),          // madeira clara
+  mw:     mk(0xa9764a, { r: 0.5 }),          // madeira média
+  grey:   mk(0x7f858c, { r: 0.95 }),         // sofá cinza
+  greyL:  mk(0xa4aab0, { r: 0.95 }),
+  black:  mk(0x1b1c1e, { r: 0.35, m: 0.4 }), // preto industrial
+  steel:  mk(0x8c9196, { r: 0.25, m: 0.7 }),
+  linen:  mk(0xece6da, { r: 1 }),
+  hb:     mk(0xd9d3c7, { r: 0.9 }),
+  quartz: mk(0xe9e8e4, { r: 0.2 }),
+  tile:   mk(0xeeece8, { r: 0.3 }),
+  green:  mk(0x4f7a4a, { r: 0.85 }),
+  green2: mk(0x6f9a5f, { r: 0.85 }),
+  pot:    mk(0xf0efeb, { r: 0.5 }),
+  glass:  mk(0xc9e4ee, { r: 0.05, t: true, o: 0.22 }),
+  canvA:  mk(0xd9cfbd, { r: 0.9 }),
+  canvB:  mk(0x8d6e52, { r: 0.9 })
+};
+
+function woodMat(w, d) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 512;
+  const g = cv.getContext('2d');
+  for (let i = 0; i < 8; i++) {
+    const t = 0.9 + Math.random() * 0.1;
+    g.fillStyle = `rgb(${Math.round(214 * t)},${Math.round(176 * t)},${Math.round(134 * t)})`;
+    g.fillRect(0, i * 64, 512, 64);
+    for (let k = 0; k < 14; k++) {
+      g.strokeStyle = `rgba(110,70,40,${0.05 + Math.random() * 0.08})`;
+      g.lineWidth = 1 + Math.random();
+      const y = i * 64 + Math.random() * 64;
+      g.beginPath(); g.moveTo(0, y);
+      g.bezierCurveTo(128, y + Math.random() * 4 - 2, 384, y + Math.random() * 4 - 2, 512, y);
+      g.stroke();
+    }
+    g.fillStyle = 'rgba(80,50,30,0.35)';
+    g.fillRect(0, i * 64, 512, 2);
+    g.fillRect(Math.random() * 400, i * 64, 2, 64);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(w / 1.2, d / 1.2);
+  tex.encoding = THREE.sRGBEncoding;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5 });
+}
+function tileMat(w, d) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ecebe7'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = '#c4c2bc'; g.lineWidth = 4; g.strokeRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(w / 0.6, d / 0.6);
+  tex.encoding = THREE.sRGBEncoding;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.3 });
+}
+
+/* ================= construtores ================= */
+const obs = [];    // colisões [x0,z0,x1,z1]
+const walls = [];  // para o minimapa
+
+function box(x0, z0, x1, z1, y0, y1, m, solid = true) {
+  const me = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), m);
+  me.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  me.castShadow = solid;
+  me.receiveShadow = true;
+  scene.add(me);
+  if (solid) obs.push([x0, z0, x1, z1]);
+  return me;
+}
+function cyl(x, z, r, y0, y1, m, solid = true) {
+  const me = new THREE.Mesh(new THREE.CylinderGeometry(r, r, y1 - y0, 28), m);
+  me.position.set(x, (y0 + y1) / 2, z);
+  me.castShadow = solid;
+  me.receiveShadow = true;
+  scene.add(me);
+  if (solid) obs.push([x - r, z - r, x + r, z + r]);
+  return me;
+}
+function sph(x, y, z, r, m) {
+  const me = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), m);
+  me.position.set(x, y, z);
+  me.castShadow = true;
+  scene.add(me);
+  return me;
+}
+function wall(x1, z1, x2, z2, m = M.wall) {
+  const t = 0.12, h = 2.7;
+  const me = box(Math.min(x1, x2) - t / 2, Math.min(z1, z2) - t / 2,
+                 Math.max(x1, x2) + t / 2, Math.max(z1, z2) + t / 2, 0, h, m);
+  if (m === M.glass) me.castShadow = false;
+  walls.push([x1, z1, x2, z2]);
+}
+function floorPl(x0, z0, x1, z1, m) {
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), m);
+  p.rotation.x = -Math.PI / 2;
+  p.position.set((x0 + x1) / 2, 0.002, (z0 + z1) / 2);
+  p.receiveShadow = true;
+  scene.add(p);
+}
+function rug(x0, z0, x1, z1, m = M.linen) { box(x0, z0, x1, z1, 0.003, 0.014, m, false); }
+
+function plant(x, z, s = 1) {
+  cyl(x, z, 0.17 * s, 0, 0.38 * s, M.pot);
+  sph(x, 0.75 * s, z, 0.32 * s, M.green);
+  sph(x + 0.12 * s, 0.98 * s, z - 0.05 * s, 0.22 * s, M.green2);
+  sph(x - 0.1 * s, 0.92 * s, z + 0.1 * s, 0.24 * s, M.green);
+}
+
+function bed(x0, z0, x1, z1, head) {
+  let a = x0, b = z0;
+  if (head === 'x') { box(x0, z0, x0 + 0.1, z1, 0.05, 1.1, M.hb); a = x0 + 0.1; }
+  else { box(x0, z0, x1, z0 + 0.1, 0.05, 1.1, M.hb); b = z0 + 0.1; }
+  box(a, b, x1, z1, 0.05, 0.35, M.mw);                       // estrado em madeira
+  box(a + 0.02, b + 0.02, x1 - 0.02, z1 - 0.02, 0.35, 0.55, M.white); // colchão
+  if (head === 'x') {
+    const w = z1 - b;
+    box(a + 0.05, b + 0.1, a + 0.3, b + w / 2 - 0.05, 0.55, 0.66, M.white, false);
+    box(a + 0.05, b + w / 2 + 0.05, a + 0.3, z1 - 0.1, 0.55, 0.66, M.white, false);
+    box(a + 0.35, b, x1, z1, 0.55, 0.6, M.linen, false);           // edredom
+    box(x1 - 0.55, b, x1 - 0.5, z1, 0.6, 0.62, M.canvB, false);     // manta no pé
+  } else {
+    const w = x1 - a;
+    box(a + 0.1, b + 0.05, a + w / 2 - 0.05, b + 0.3, 0.55, 0.66, M.white, false);
+    box(a + w / 2 + 0.05, b + 0.05, x1 - 0.1, b + 0.3, 0.55, 0.66, M.white, false);
+    box(a, b + 0.35, x1, z1, 0.55, 0.6, M.linen, false);
+  }
+}
+
+function sofa(x0, z0, x1, z1) {
+  // encosto na parede oeste; braço só no lado norte (lado direito do sofá fica livre)
+  const d = 0.24, mid = (z0 + z1) / 2;
+  box(x0, z0, x0 + d, z1, 0.22, 0.92, M.grey);
+  box(x0 + d, z0, x1, z1, 0.2, 0.42, M.grey);
+  box(x0, z0, x1, z0 + 0.2, 0.2, 0.62, M.grey);
+  box(x0 + d + 0.01, z0 + 0.2, x1 - 0.01, mid - 0.01, 0.42, 0.52, M.greyL, false);
+  box(x0 + d + 0.01, mid + 0.01, x1 - 0.01, z1 - 0.01, 0.42, 0.52, M.greyL, false);
+  box(x0 + d, z0 + 0.2, x0 + d + 0.16, mid - 0.01, 0.52, 0.9, M.greyL, false);
+  box(x0 + d, mid + 0.01, x0 + d + 0.16, z1, 0.52, 0.9, M.greyL, false);
+  box(x0 + d + 0.05, z0 + 0.3, x0 + d + 0.2, z0 + 0.55, 0.52, 0.7, M.offw, false);
+  box(x0 + d + 0.05, z1 - 0.55, x0 + d + 0.2, z1 - 0.3, 0.52, 0.7, M.canvB, false);
+  [[x0 + 0.08, z0 + 0.08], [x1 - 0.08, z0 + 0.08], [x0 + 0.08, z1 - 0.08], [x1 - 0.08, z1 - 0.08]]
+    .forEach(([a, b]) => box(a - 0.02, b - 0.02, a + 0.02, b + 0.02, 0, 0.2, M.black, false));
+}
+
+function chair(cx, cz, th) {
+  // encosto para fora da mesa (rotação th)
+  const g = new THREE.Group();
+  g.position.set(cx, 0, cz);
+  g.rotation.y = th;
+  scene.add(g);
+  const add = (w, h, d, x, y, z, m) => {
+    const me = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    me.position.set(x, y, z);
+    me.castShadow = true; me.receiveShadow = true;
+    g.add(me);
+  };
+  add(0.44, 0.04, 0.44, 0, 0.46, 0, M.lw);
+  add(0.44, 0.5, 0.04, 0, 0.72, 0.22, M.lw);
+  [[-0.19, -0.19], [0.19, -0.19], [-0.19, 0.19], [0.19, 0.19]]
+    .forEach(([x, z]) => add(0.035, 0.44, 0.035, x, 0.22, z, M.black));
+  obs.push([cx - 0.32, cz - 0.32, cx + 0.32, cz + 0.32]);
+}
+
+function pendant(x, z, y0 = 1.45) {
+  cyl(x, z, 0.008, 1.9, 2.7, M.black, false);
+  cyl(x, z, 0.14, y0, y0 + 0.15, M.offw, false);
+}
+
+/* ================= PAREDES (planta oficial, medidas internas) ================= */
+// Quarto 1 (2,34 x 3,60) - parede de cabeceira escura
+wall(0, -0.06, 0, 3.66, M.dark);
+wall(0, -0.06, 4.93, -0.06);
+wall(0, 3.66, 0.5, 3.66);          // porta do banheiro 1
+wall(1.1, 3.66, 2.43, 3.66);
+wall(2.43, -0.06, 2.43, 2.67);     // divisória quarto 1 / quarto 2
+wall(2.43, 3.0, 2.43, 3.66);       // porta quarto 1 -> corredor (vão 2,67 a 3,00)
+// Quarto 2 (2,35 x 2,61)
+wall(2.43, 2.67, 2.9, 2.67);
+wall(3.5, 2.67, 4.93, 2.67);       // porta quarto 2 -> corredor
+// Sala de estar (2,28 x 3,60) - parede escura atrás do sofá
+wall(4.93, -0.06, 4.93, 2.67, M.dark);
+// Corredor (2,50 x 0,84)
+wall(2.43, 3.66, 2.8, 3.66);
+wall(3.4, 3.66, 4.04, 3.66);       // porta banheiro 2
+// Banheiros (1,87 x 1,64 e 1,93 x 1,64)
+wall(1.97, 3.66, 1.97, 4.4);
+wall(1.97, 4.9, 1.97, 5.42);       // porta entre banheiros
+wall(4.04, 3.66, 4.04, 5.42);
+// Sala de jantar (1,88 x 1,79) e entrada
+wall(0, 5.42, 6.1, 5.42);
+wall(7.0, 5.42, 7.33, 5.42);       // porta de entrada (vão 6,10 a 7,00)
+wall(7.33, 3.66, 7.33, 5.42);
+// Cozinha (1,48 x 2,81)
+wall(7.33, 4.17, 8.93, 4.17);
+wall(8.93, -0.06, 8.93, 4.17);
+// Lavanderia / espaço de apoio (1,39 x 1,13)
+wall(7.33, -0.06, 8.93, -0.06);
+// Varanda envidraçada (2,25 x 0,70) - aberta para a sala, sem porta
+wall(4.93, -0.76, 7.33, -0.76, M.glass);
+wall(4.93, -0.76, 4.93, -0.06, M.glass);
+wall(7.33, -0.76, 7.33, -0.06, M.glass);
+// Box do banheiro 1 e banheiro 2
+wall(1.2, 4.6, 1.85, 4.6, M.glass);
+wall(2.95, 4.55, 2.95, 5.3, M.glass);
+
+/* ================= PISOS E TETO ================= */
+floorPl(0, -0.06, 2.43, 3.66, woodMat(2.43, 3.72));     // quarto 1
+floorPl(2.43, -0.06, 4.93, 2.67, woodMat(2.5, 2.73));   // quarto 2
+floorPl(2.43, 2.67, 4.93, 3.66, woodMat(2.5, 1));       // corredor
+floorPl(4.93, -0.76, 7.33, 3.66, woodMat(2.4, 4.42));   // sala + varanda
+floorPl(4.04, 3.66, 7.33, 5.42, woodMat(3.29, 1.76));   // sala de jantar
+floorPl(7.33, -0.06, 8.93, 4.17, tileMat(1.6, 4.23));   // cozinha + apoio
+floorPl(0, 3.66, 4.04, 5.42, tileMat(4.04, 1.76));      // banheiros
+const ceil = new THREE.Mesh(new THREE.PlaneGeometry(9.0, 6.2), mk(0xffffff, { r: 1 }));
+ceil.rotation.x = Math.PI / 2;
+ceil.position.set(4.46, 2.7, 2.33);
+scene.add(ceil);
+
+/* ================= LUZ BRANCA (fria, sem amarelo) ================= */
+scene.add(new THREE.HemisphereLight(0xffffff, 0xd9dadb, 0.55));
+const sun = new THREE.DirectionalLight(0xf5f9ff, 0.9);     // luz do dia entrando pela varanda
+sun.position.set(5.5, 6, -4);
+sun.target.position.set(4.5, 0, 2);
+scene.add(sun, sun.target);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 0.5, far: 20 });
+sun.shadow.bias = -0.0005;
+
+[[1.2, 1.6], [3.6, 1.5], [3.6, 3.1], [6.1, 1.6], [8.1, 2.4], [1.0, 4.5], [3.0, 4.6], [5.05, 4.54]]
+  .forEach(([x, z]) => {
+    const l = new THREE.PointLight(0xf6f9ff, 0.5, 8, 1.6);
+    l.position.set(x, 2.4, z);
+    scene.add(l);
+    const fx = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.02, 16),
+                              new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    fx.position.set(x, 2.69, z);
+    scene.add(fx);
+  });
+
+/* ================= QUARTO 1 ================= */
+// cama no canto: cabeceira encostada na parede escura, lateral na parede da janela
+bed(0.06, 0.06, 2.12, 1.66, 'x');
+// guarda-roupa em L (off-white)
+box(0.06, 2.9, 1.71, 3.6, 0, 2.25, M.offw);
+box(1.71, 1.9, 2.31, 3.6, 0, 2.25, M.offw);
+[[0.9, 2.9], [1.5, 2.9]].forEach(([x, z]) => box(x, z - 0.04, x + 0.03, z, 1.0, 1.2, M.black, false));
+[[1.98, 2.3], [1.98, 3.1]].forEach(([x, z]) => box(x, z, x + 0.03, z + 0.03, 1.0, 1.2, M.black, false));
+// quadro sobre a cabeceira
+box(0.06, 0.5, 0.09, 1.2, 1.45, 1.9, M.lw, false);
+box(0.09, 0.56, 0.1, 1.14, 1.5, 1.84, M.canvA, false);
+rug(0.9, 1.8, 2.2, 2.8, M.linen);
+plant(0.45, 3.2, 0.9);
+
+/* ================= QUARTO 2 ================= */
+bed(2.6, 0.06, 4.2, 2.1, 'z');
+box(2.95, 0, 3.85, 0.04, 1.4, 1.95, M.lw, false);
+box(2.99, 0.04, 3.81, 0.05, 1.45, 1.9, M.canvA, false);
+box(4.3, 1.4, 4.85, 2.0, 0, 0.8, M.offw);            // cômoda
+box(4.3, 1.4, 4.85, 2.0, 0.8, 0.84, M.lw, false);
+plant(4.55, 1.55, 0.6);
+
+/* ================= SALA DE ESTAR ================= */
+sofa(4.99, 0.45, 5.85, 2.55);
+rug(5.0, 0.2, 6.25, 2.8, M.linen);
+// quadro sobre o sofá (parede escura)
+box(4.99, 1.0, 5.02, 2.0, 1.25, 1.85, M.lw, false);
+box(5.0, 1.07, 5.03, 1.93, 1.32, 1.78, M.canvB, false);
+// luminária de chão preta com cúpula branca
+cyl(6.2, 0.25, 0.015, 0, 1.5, M.black, false);
+cyl(6.2, 0.25, 0.12, 0, 0.02, M.black, false);
+cyl(6.2, 0.25, 0.16, 1.45, 1.6, M.offw, false);
+plant(7.12, 3.25, 1.1);
+
+/* ================= ILHA GRANDE (separa sala e cozinha) ================= */
+box(6.3, 0.9, 7.1, 3.0, 0, 0.9, M.white);                // base branca
+box(6.25, 0.85, 7.15, 3.05, 0.9, 0.94, M.lw, false);      // tampo madeira clara
+[[1.25, 6.26], [1.95, 6.26], [2.65, 6.26]].forEach(([z, x]) => {
+  box(x, z, x + 0.04, z + 0.5, 0.15, 0.85, M.offw, false);
+  box(x + 0.04, z + 0.22, x + 0.07, z + 0.28, 0.5, 0.52, M.black, false);
+});
+[[1.25], [2.65]].forEach(([z]) => box(7.1, z, 7.14, z + 0.5, 0.15, 0.85, M.offw, false));
+[1.4, 2.0, 2.6].forEach(z => {
+  cyl(7.35, z, 0.17, 0, 0.7, M.black);
+  cyl(7.35, z, 0.2, 0.7, 0.76, M.lw, false);
+});
+[1.5, 2.1, 2.7].forEach(z => pendant(6.7, z, 1.45));
+
+/* ================= COZINHA ================= */
+box(8.27, 1.2, 8.87, 4.1, 0, 0.88, M.white);             // bancada inferior
+box(8.25, 1.18, 8.9, 4.12, 0.88, 0.92, M.quartz, false); // tampo quartzo
+[1.4, 2.0, 2.6, 3.2, 3.8].forEach(z => box(8.22, z, 8.25, z + 0.2, 0.68, 0.72, M.black, false));
+box(8.5, 1.2, 8.87, 4.1, 1.5, 2.25, M.white);            // armários superiores
+[1.4, 2.1, 2.8, 3.5].forEach(z => box(8.46, z, 8.49, z + 0.2, 1.9, 1.95, M.black, false));
+box(8.8, 1.18, 8.87, 4.12, 0.92, 1.5, M.tile, false);    // respingo
+box(8.28, 1.2, 8.87, 1.95, 0, 1.85, M.steel);            // geladeira inox
+box(8.24, 1.3, 8.27, 1.45, 1.0, 1.5, M.black, false);
+box(8.3, 2.5, 8.86, 3.1, 0.92, 0.94, M.black, false);    // cooktop
+[[8.4, 2.6], [8.4, 3.0], [8.75, 2.6], [8.75, 3.0]].forEach(([x, z]) => cyl(x, z, 0.06, 0.94, 0.945, M.steel, false));
+box(8.45, 2.45, 8.87, 3.15, 1.5, 1.62, M.steel, false);  // coifa
+box(8.3, 3.4, 8.85, 3.95, 0.92, 0.94, M.steel, false);   // pia (única)
+box(8.8, 3.65, 8.84, 3.69, 1.0, 1.2, M.steel, false);    // torneira
+box(8.6, 3.65, 8.84, 3.69, 1.15, 1.2, M.steel, false);
+// espaço ao lado da cozinha: lava-louças, armário de vassoura e lugar para comer
+box(8.27, 0.05, 8.87, 0.62, 0, 0.85, M.steel);            // lava-louças
+box(8.22, 0.2, 8.25, 0.45, 0.7, 0.73, M.black, false);
+box(7.42, 0.05, 7.95, 0.62, 0, 2.1, M.white);            // armário de vassoura
+box(7.9, 0.25, 7.94, 0.42, 1.0, 1.05, M.black, false);
+box(7.98, 0.7, 8.87, 1.08, 0, 0.88, M.white);            // balcão de apoio/refeição
+box(7.98, 0.7, 8.87, 1.08, 0.88, 0.92, M.quartz, false);
+
+/* ================= SALA DE JANTAR ================= */
+cyl(5.05, 4.54, 0.42, 0.72, 0.76, M.lw);
+cyl(5.05, 4.54, 0.05, 0.03, 0.72, M.black);
+cyl(5.05, 4.54, 0.22, 0, 0.03, M.black, false);
+[Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]
+  .forEach(th => chair(5.05 + 0.62 * Math.sin(th), 4.54 + 0.62 * Math.cos(th), th));
+pendant(5.05, 4.54, 1.5);
+cyl(5.05, 4.54, 0.22, 1.5, 1.66, M.offw, false);
+plant(4.2, 5.2, 0.8);
+
+/* ================= VARANDA (escritório) ================= */
+box(5.2, -0.7, 6.9, -0.2, 0, 0.72, M.white);             // gaveteiro/mesa
+box(5.2, -0.7, 6.9, -0.2, 0.72, 0.76, M.lw, false);      // tampo madeira clara
+[[5.25, -0.65], [6.85, -0.65], [5.25, -0.25], [6.85, -0.25]]
+  .forEach(([x, z]) => box(x, z, x + 0.03, z + 0.03, 0, 0.72, M.black, false));
+box(6.4, -0.66, 6.86, -0.24, 0.3, 0.7, M.offw, false);
+box(5.45, -0.5, 5.7, -0.4, 0.76, 0.78, M.black, false);  // livros
+box(5.45, -0.4, 5.7, -0.3, 0.76, 0.8, M.canvB, false);
+chair(6.05, 0.05, 0);
+plant(7.03, -0.5, 0.9);
+
+/* ================= BANHEIRO 1 (1,87 x 1,64) ================= */
+box(0.1, 3.8, 0.75, 4.35, 0, 0.85, M.white);             // gabinete
+box(0.08, 3.78, 0.77, 4.38, 0.85, 0.88, M.quartz, false);
+box(0.2, 3.72, 0.65, 3.76, 1.1, 1.8, M.glass, false);     // espelho
+box(0.25, 4.75, 0.62, 5.3, 0, 0.4, M.white);             // vaso
+box(0.25, 4.75, 0.62, 4.85, 0.4, 0.8, M.white, false);   // caixa acoplada
+box(1.2, 3.75, 1.85, 4.6, 0, 0.05, M.tile, false);       // box: base
+box(1.5, 3.75, 1.55, 3.85, 0.05, 2.2, M.steel, false);   // ducha
+// ==== banheiro 2 (1,93 x 1,64) ====
+box(2.15, 3.8, 2.9, 4.3, 0, 0.85, M.mw);                 // gabinete madeira
+box(2.13, 3.78, 2.92, 4.32, 0.85, 0.88, M.quartz, false);
+box(2.2, 3.72, 2.85, 3.76, 1.1, 1.8, M.glass, false);
+box(3.4, 4.8, 3.85, 5.25, 0, 0.4, M.white);              // vaso
+box(3.7, 4.8, 3.85, 5.25, 0.4, 0.85, M.white, false);
+box(2.15, 4.55, 2.95, 5.3, 0, 0.05, M.tile, false);      // box base
+box(2.5, 4.6, 2.55, 4.7, 0.05, 2.2, M.steel, false);     // ducha
+rug(2.3, 4.85, 2.85, 5.1, M.linen);
+
+/* ================= CONTROLES ================= */
+const keys = {};
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+document.querySelectorAll('[data-k]').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); keys[k] = true; });
+  const off = () => { keys[k] = false; };
+  b.addEventListener('pointerup', off);
+  b.addEventListener('pointerleave', off);
+  b.addEventListener('pointercancel', off);
+});
+
+let px = 6.6, pz = 4.9, yaw = 0, pitch = 0;
+let dragging = false, lx = 0, ly = 0;
+canvas.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+addEventListener('pointerup', () => { dragging = false; });
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw -= (e.clientX - lx) * 0.004;
+  pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - ly) * 0.003));
+  lx = e.clientX; ly = e.clientY;
+});
+
+const spots = {
+  entrada:  [6.6, 4.9, 0],
+  sala:     [5.9, 3.2, 0],
+  cozinha:  [7.8, 2.3, -Math.PI / 2],
+  quarto:   [1.1, 2.4, 0],
+  varanda:  [6.75, 0.2, 0],
+  banheiro: [1.0, 5.0, 0]
+};
+document.querySelectorAll('[data-go]').forEach(b => {
+  b.addEventListener('click', () => {
+    const s = spots[b.dataset.go];
+    px = s[0]; pz = s[1]; yaw = s[2]; pitch = 0;
+  });
+});
+
+const R = 0.25; // raio do visitante
+function free(x, z) {
+  for (const [a, b, c, d] of obs) {
+    if (x > a - R && x < c + R && z > b - R && z < d + R) return false;
+  }
+  return true;
+}
+
+/* ================= minimapa ================= */
+const mm = document.getElementById('mini').getContext('2d');
+function drawMini() {
+  mm.clearRect(0, 0, 200, 140);
+  mm.fillStyle = '#fafaf7';
+  mm.fillRect(0, 0, 200, 140);
+  const sx = x => (x + 0.3) * 19, sy = z => (z + 1.0) * 19;
+  mm.strokeStyle = '#333';
+  mm.lineWidth = 2.5;
+  mm.lineCap = 'round';
+  walls.forEach(([a, b, c, d]) => {
+    mm.beginPath(); mm.moveTo(sx(a), sy(b)); mm.lineTo(sx(c), sy(d)); mm.stroke();
+  });
+  mm.fillStyle = '#e0553a';
+  mm.beginPath(); mm.arc(sx(px), sy(pz), 4, 0, Math.PI * 2); mm.fill();
+  mm.strokeStyle = '#e0553a';
+  mm.lineWidth = 2;
+  mm.beginPath();
+  mm.moveTo(sx(px), sy(pz));
+  mm.lineTo(sx(px) - Math.sin(yaw) * 9, sy(pz) - Math.cos(yaw) * 9);
+  mm.stroke();
+}
+
+/* ================= loop ================= */
+const clock = new THREE.Clock();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (keys.q || keys.arrowleft) yaw += 1.8 * dt;
+  if (keys.e || keys.arrowright) yaw -= 1.8 * dt;
+
+  let f = 0, s = 0;
+  if (keys.w || keys.arrowup) f += 1;
+  if (keys.s || keys.arrowdown) f -= 1;
+  if (keys.d) s += 1;
+  if (keys.a) s -= 1;
+  if (f || s) {
+    const len = Math.hypot(f, s);
+    f /= len; s /= len;
+    const sp = 1.6 * dt;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    const dx = (fx * f + rx * s) * sp;
+    const dz = (fz * f + rz * s) * sp;
+    if (free(px + dx, pz)) px += dx;
+    if (free(px, pz + dz)) pz += dz;
+  }
+
+  camera.position.set(px, 1.6, pz);
+  camera.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+  drawMini();
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
